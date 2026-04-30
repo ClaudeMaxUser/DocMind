@@ -1,4 +1,3 @@
-// lib/retrieval.ts
 // Retrieves the most relevant chunks for a given query.
 // Uses keyword scoring (no external embedding service needed to start).
 // Swap keywordScore for real embeddings when you add a vector DB.

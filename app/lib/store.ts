@@ -1,4 +1,3 @@
-// lib/store.ts
 // In-memory document store. For production, replace with a vector DB
 // like Pinecone, pgvector, or Qdrant.
 

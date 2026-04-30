@@ -1,4 +1,3 @@
-// lib/chunker.ts
 // Extracts text from PDF/DOCX/TXT and splits into overlapping chunks
 
 export interface ChunkOptions {

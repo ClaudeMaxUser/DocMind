@@ -1,4 +1,3 @@
-// app/api/documents/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import { getDocuments, deleteDocument } from "@/app/lib/store";
 
