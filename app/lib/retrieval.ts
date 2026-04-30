@@ -3,12 +3,13 @@
 // Swap keywordScore for real embeddings when you add a vector DB.
 
 import { getAllChunks, getChunksForDoc, type Chunk } from "./store";
-import { keywordScore } from "./chunker";
+import { keywordScore, cosineSimilarity } from "./chunker";
 
 export interface RetrievalOptions {
-  topK?: number;         // how many chunks to return (default 5)
-  docIds?: string[];     // restrict to specific documents
-  minScore?: number;     // minimum relevance score (default 0.1)
+  topK?: number;          // how many chunks to return (default 5)
+  docIds?: string[];      // restrict to specific documents
+  minScore?: number;      // minimum relevance score for keyword fallback (default 0.1)
+  queryEmbedding?: number[]; // if provided, use cosine similarity instead of keywords
 }
 
 export interface ScoredChunk extends Chunk {
@@ -22,7 +23,7 @@ export function retrieveChunks(
   query: string,
   options: RetrievalOptions = {}
 ): ScoredChunk[] {
-  const { topK = 5, docIds, minScore = 0.1 } = options;
+  const { topK = 5, docIds, minScore = 0.1, queryEmbedding } = options;
 
   // Get all chunks (optionally filtered by doc)
   let chunks: Chunk[];
@@ -34,13 +35,21 @@ export function retrieveChunks(
 
   if (chunks.length === 0) return [];
 
-  // Score each chunk
+  // Use cosine similarity when a query embedding is available and chunks have embeddings
+  const useEmbeddings =
+    queryEmbedding != null &&
+    queryEmbedding.length > 0 &&
+    chunks.some((c) => c.embedding != null);
+
   const scored: ScoredChunk[] = chunks
     .map((chunk) => ({
       ...chunk,
-      score: keywordScore(chunk.text, query),
+      score:
+        useEmbeddings && chunk.embedding
+          ? cosineSimilarity(queryEmbedding!, chunk.embedding)
+          : keywordScore(chunk.text, query),
     }))
-    .filter((c) => c.score >= minScore)
+    .filter((c) => c.score >= (useEmbeddings ? 0.3 : minScore))
     .sort((a, b) => b.score - a.score)
     .slice(0, topK);
 
@@ -56,10 +65,13 @@ export function buildContext(chunks: ScoredChunk[]): string {
   }
 
   return chunks
-    .map(
-      (c, i) =>
-        `[Source ${i + 1}: "${c.docName}", section ${c.index + 1}]\n${c.text}`
-    )
+    .map((c, i) => {
+      const location =
+        c.pageNumbers && c.pageNumbers.length > 0
+          ? `page${c.pageNumbers.length > 1 ? "s" : ""} ${c.pageNumbers.join("\u2013")}`
+          : `section ${c.index + 1}`;
+      return `[Source ${i + 1}: "${c.docName}", ${location}]\n${c.text}`;
+    })
     .join("\n\n---\n\n");
 }
 

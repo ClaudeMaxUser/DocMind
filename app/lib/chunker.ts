@@ -79,6 +79,106 @@ export function chunkText(
 }
 
 /**
+ * Extract text from a PDF page-by-page, returning [{text, page}].
+ * For DOCX/TXT the whole document comes back as page 1.
+ */
+export async function extractTextWithPages(
+  buffer: Buffer,
+  mimeType: string,
+  filename: string
+): Promise<{ text: string; page: number }[]> {
+  if (mimeType === "application/pdf" || filename.endsWith(".pdf")) {
+    const pdfParse = (await import("pdf-parse")).default;
+    const pageTexts: string[] = [];
+
+    await pdfParse(buffer, {
+      pagerender: (pageData: any) => {
+        const opts = { normalizeWhitespace: false, disableCombineTextItems: false };
+        return pageData.getTextContent(opts).then((tc: any) => {
+          let text = "";
+          let lastY: number | undefined;
+          for (const item of tc.items) {
+            if (lastY === item.transform[5] || lastY === undefined) {
+              text += item.str;
+            } else {
+              text += "\n" + item.str;
+            }
+            lastY = item.transform[5];
+          }
+          pageTexts.push(text);
+          return text;
+        });
+      },
+    });
+
+    return pageTexts.map((text, i) => ({ text, page: i + 1 }));
+  }
+
+  // Non-PDF: treat as single page
+  const text = await extractText(buffer, mimeType, filename);
+  return [{ text, page: 1 }];
+}
+
+/**
+ * Chunk an array of per-page texts into overlapping chunks that carry page numbers.
+ * Uses null-byte sentinels to track page transitions across chunk boundaries.
+ */
+export function chunkTextWithPages(
+  pages: { text: string; page: number }[],
+  options: ChunkOptions = {}
+): { text: string; pages: number[] }[] {
+  if (pages.length === 0) return [];
+
+  // Embed page-number markers using null bytes as sentinels
+  const combined = pages
+    .map((p) => `\x00P${p.page}\x00${p.text}`)
+    .join("\n\n");
+
+  const rawChunks = chunkText(combined, options);
+  let currentPage = pages[0].page;
+
+  return rawChunks
+    .map((chunk) => {
+      const foundPages: number[] = [];
+      const re = /\x00P(\d+)\x00/g;
+      let m;
+      while ((m = re.exec(chunk)) !== null) {
+        const p = parseInt(m[1]);
+        if (!foundPages.includes(p)) foundPages.push(p);
+        currentPage = p;
+      }
+      const pageNums =
+        foundPages.length > 0
+          ? foundPages.sort((a, b) => a - b)
+          : [currentPage];
+      currentPage = pageNums[pageNums.length - 1];
+      const cleanText = chunk.replace(/\x00P\d+\x00/g, "").trim();
+      return { text: cleanText, pages: pageNums };
+    })
+    .filter((c) => c.text.length > 50);
+}
+
+/**
+ * Batch-generate embeddings using OpenAI text-embedding-3-small.
+ * Falls back gracefully — callers should catch errors.
+ */
+export async function generateEmbeddings(
+  texts: string[],
+  apiKey: string
+): Promise<number[][]> {
+  const OpenAIModule = await import("openai");
+  const OpenAI = OpenAIModule.default;
+  const client = new OpenAI({ apiKey });
+  const response = await client.embeddings.create({
+    model: "text-embedding-3-small",
+    input: texts.map((t) => t.slice(0, 8000)),
+  });
+  return response.data
+    .sort((a, b) => a.index - b.index)
+    .map((d) => d.embedding);
+}
+
+/**
  * Simple cosine similarity for vector search
  */
 export function cosineSimilarity(a: number[], b: number[]): number {

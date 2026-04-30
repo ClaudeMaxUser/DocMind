@@ -18,6 +18,7 @@ interface Source {
   docName: string;
   index: number;
   score: number;
+  pages?: number[];
   preview: string;
 }
 
@@ -27,6 +28,7 @@ interface Message {
   content: string;
   sources?: Source[];
   isStreaming?: boolean;
+  webSearchAuto?: boolean;
 }
 
 interface Toast {
@@ -93,6 +95,10 @@ export default function Home() {
 
     const formData = new FormData();
     formData.append("file", file);
+    // Send client API key so the server can generate embeddings at index time
+    if (providerConfig.provider === "openai" && providerConfig.apiKey) {
+      formData.append("openaiApiKey", providerConfig.apiKey);
+    }
 
     try {
       setUploadProgress(50);
@@ -224,7 +230,9 @@ export default function Home() {
             if (event.type === "sources") {
               setMessages((prev) =>
                 prev.map((m) =>
-                  m.id === assistantMsgId ? { ...m, sources: event.sources } : m
+                  m.id === assistantMsgId
+                    ? { ...m, sources: event.sources, webSearchAuto: event.webSearchAuto }
+                    : m
                 )
               );
             } else if (event.type === "text") {
@@ -427,11 +435,22 @@ export default function Home() {
                 {/* Sources (for assistant messages) */}
                 {msg.role === "assistant" && msg.sources && msg.sources.length > 0 && (
                   <div className="sources">
-                    {msg.sources.map((s, i) => (
-                      <span key={i} className="source-chip" title={s.preview}>
-                        {s.docName} §{s.index + 1}
+                    {msg.sources.map((s, i) => {
+                      const loc =
+                        s.pages && s.pages.length > 0
+                          ? `p. ${s.pages[0]}${s.pages.length > 1 ? `\u2013${s.pages[s.pages.length - 1]}` : ""}`
+                          : `\u00a7${s.index + 1}`;
+                      return (
+                        <span key={i} className="source-chip" title={s.preview}>
+                          {s.docName} · {loc}
+                        </span>
+                      );
+                    })}
+                    {msg.webSearchAuto && (
+                      <span className="source-chip" style={{ opacity: 0.65 }} title="Web search was triggered automatically">
+                        🔍 Web (auto)
                       </span>
-                    ))}
+                    )}
                   </div>
                 )}
 

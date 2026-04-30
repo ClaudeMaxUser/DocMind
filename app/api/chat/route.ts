@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
 import { retrieveChunks, buildContext, buildSystemPrompt } from "@/app/lib/retrieval";
+import { generateEmbeddings } from "@/app/lib/chunker";
 import type { ProviderId } from "@/app/lib/providers";
 
 export const runtime = "nodejs";
@@ -86,6 +87,22 @@ async function streamOllama(
 }
 
 // ---------------------------------------------------------------------------
+// Auto web-search detection
+// ---------------------------------------------------------------------------
+
+function shouldAutoWebSearch(query: string): boolean {
+  const lower = query.toLowerCase();
+  const signals = [
+    "latest", "current", "today", "recent", "right now", "news",
+    "as of", "this year", "last year", "still valid", "updated",
+    "compare with", " vs ", "versus", "cross-check", "fact-check",
+    "is this accurate", "is this correct", "verify", "validate",
+    "changed since", "according to recent", "outside the document",
+  ];
+  return signals.some((s) => lower.includes(s));
+}
+
+// ---------------------------------------------------------------------------
 // Web-search helper (Anthropic only — falls back silently for others)
 // ---------------------------------------------------------------------------
 
@@ -167,19 +184,38 @@ export async function POST(req: NextRequest) {
 
     const query = latestUserMessage.content;
 
-    // 1. Retrieve relevant chunks (RAG)
+    // 1a. Embed the query for semantic retrieval when an OpenAI key is available
+    const openaiKeyForEmbeddings =
+      (provider === "openai" ? resolvedApiKey : "") ||
+      process.env.OPENAI_API_KEY ||
+      "";
+    let queryEmbedding: number[] | undefined;
+    if (openaiKeyForEmbeddings) {
+      try {
+        const [emb] = await generateEmbeddings([query], openaiKeyForEmbeddings);
+        queryEmbedding = emb;
+      } catch {
+        // fall back to keyword scoring silently
+      }
+    }
+
+    // 1b. Retrieve relevant chunks (RAG)
     const relevantChunks = retrieveChunks(query, {
       topK: 6,
       docIds: docIds && docIds.length > 0 ? docIds : undefined,
+      queryEmbedding,
     });
 
     // 2. Build document context
     const context = buildContext(relevantChunks);
 
-    // 3. Optional web search (Anthropic only)
+    // 3. Web search: honour manual toggle OR auto-detect need for current/external data
+    const autoSearch = shouldAutoWebSearch(query);
+    let webSearchAuto = false;
     let webResults: string | undefined;
-    if (webSearch && provider === "anthropic" && resolvedApiKey) {
+    if ((webSearch || autoSearch) && provider === "anthropic" && resolvedApiKey) {
       webResults = await fetchWebResults(query, resolvedApiKey);
+      webSearchAuto = autoSearch && !webSearch; // true only when triggered automatically
     }
 
     // 4. Build system prompt
@@ -200,8 +236,10 @@ export async function POST(req: NextRequest) {
             docName: c.docName,
             index: c.index,
             score: c.score,
+            pages: c.pageNumbers,
             preview: c.text.slice(0, 120) + "...",
           })),
+          webSearchAuto,
         });
 
         const onToken = (text: string) => enqueue({ type: "text", text });

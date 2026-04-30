@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { v4 as uuidv4 } from "uuid";
-import { extractText, chunkText } from "@/app/lib/chunker";
-import { addDocument, addChunks, type Chunk } from "@/app/lib/store";
+import {
+  extractTextWithPages,
+  chunkTextWithPages,
+  generateEmbeddings,
+} from "@/app/lib/chunker";
+import { addDocument, addChunks, storeFile, type Chunk } from "@/app/lib/store";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -10,6 +14,11 @@ export async function POST(req: NextRequest) {
   try {
     const formData = await req.formData();
     const file = formData.get("file") as File | null;
+    // Optional OpenAI key for generating embeddings at index time
+    const openaiApiKey =
+      (formData.get("openaiApiKey") as string | null) ||
+      process.env.OPENAI_API_KEY ||
+      "";
 
     if (!file) {
       return NextResponse.json({ error: "No file provided" }, { status: 400 });
@@ -48,10 +57,10 @@ export async function POST(req: NextRequest) {
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
 
-    // Extract text
-    let text: string;
+    // Extract text with page-level granularity
+    let pageTexts: { text: string; page: number }[];
     try {
-      text = await extractText(buffer, file.type, file.name);
+      pageTexts = await extractTextWithPages(buffer, file.type, file.name);
     } catch (err) {
       return NextResponse.json(
         { error: `Could not extract text: ${(err as Error).message}` },
@@ -59,27 +68,44 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (!text || text.trim().length < 10) {
+    const fullText = pageTexts.map((p) => p.text).join("\n\n");
+    if (!fullText || fullText.trim().length < 10) {
       return NextResponse.json(
         { error: "No readable text found in this file." },
         { status: 422 }
       );
     }
 
-    // Chunk the text
-    const textChunks = chunkText(text, { chunkSize: 1500, overlap: 200 });
+    // Chunk with page-number tracking
+    const rawChunks = chunkTextWithPages(pageTexts, { chunkSize: 1500, overlap: 200 });
 
     // Generate document ID
     const docId = uuidv4();
 
     // Build chunk objects
-    const chunks: Chunk[] = textChunks.map((text, index) => ({
+    const chunks: Chunk[] = rawChunks.map(({ text, pages }, index) => ({
       id: `${docId}-${index}`,
       docId,
       docName: file.name,
       text,
       index,
+      pageNumbers: pages,
     }));
+
+    // Generate embeddings if an OpenAI key is available
+    if (openaiApiKey) {
+      try {
+        const embeddings = await generateEmbeddings(
+          chunks.map((c) => c.text),
+          openaiApiKey
+        );
+        embeddings.forEach((emb, i) => {
+          chunks[i].embedding = emb;
+        });
+      } catch (err) {
+        console.warn("Embedding generation failed, falling back to keyword search:", err);
+      }
+    }
 
     // Store document metadata
     addDocument({
@@ -88,18 +114,22 @@ export async function POST(req: NextRequest) {
       type: file.type || "text/plain",
       uploadedAt: new Date(),
       chunkCount: chunks.length,
-      preview: text.slice(0, 300).trim(),
+      preview: fullText.slice(0, 300).trim(),
     });
 
     // Store chunks
     addChunks(docId, chunks);
+
+    // Cache the original file buffer for source passage highlighting
+    storeFile(docId, buffer);
 
     return NextResponse.json({
       success: true,
       docId,
       name: file.name,
       chunkCount: chunks.length,
-      charCount: text.length,
+      charCount: fullText.length,
+      embeddingsGenerated: chunks[0]?.embedding != null,
     });
   } catch (err) {
     console.error("Upload error:", err);
@@ -109,3 +139,4 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+

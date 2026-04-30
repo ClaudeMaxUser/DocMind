@@ -7,6 +7,7 @@ export interface Chunk {
   docName: string;
   text: string;
   index: number;
+  pageNumbers?: number[];
   embedding?: number[];
 }
 
@@ -24,6 +25,7 @@ export interface Document {
 const store = {
   documents: new Map<string, Document>(),
   chunks: new Map<string, Chunk[]>(), // keyed by docId
+  files: new Map<string, Buffer>(),   // original file buffers for source highlighting
 };
 
 export function addDocument(doc: Document) {
@@ -56,12 +58,22 @@ export function getChunksForDoc(docId: string): Chunk[] {
   return store.chunks.get(docId) ?? [];
 }
 
+export function storeFile(docId: string, buffer: Buffer) {
+  store.files.set(docId, buffer);
+}
+
+export function getFile(docId: string): Buffer | undefined {
+  return store.files.get(docId);
+}
+
 export function deleteDocument(id: string) {
   store.documents.delete(id);
   store.chunks.delete(id);
+  store.files.delete(id);
 }
 
 export function clearAll() {
   store.documents.clear();
   store.chunks.clear();
+  store.files.clear();
 }
